@@ -1,48 +1,93 @@
 # silero-vad-kotlin
 
-[Silero VAD](https://github.com/snakers4/silero-vad) v5 in plain Kotlin. It has no ONNX Runtime, no native code and no Android dependency.
+**Voice activity detection for Android and the JVM in one small Kotlin file.** It tells you, every 32 ms, whether someone is talking. It runs the [Silero VAD](https://github.com/snakers4/silero-vad) v5 model without ONNX Runtime and without native code.
 
-Silero VAD tells you whether 32 ms of audio is someone talking. It works from the sound of a voice, not from how loud the audio is. A fan or traffic as loud as the speaker is not counted as speech, and a soft voice still is.
+```kotlin
+val vad = SileroVad()                      // loads the bundled model weights
+val p = vad.process(frame)                 // 512 samples of 16 kHz mono → chance of speech, 0..1
+if (p >= 0.5f) { /* someone is talking */ }
+```
 
-On Android, the usual way to run it is ONNX Runtime. That adds about 18 MB per ABI to the installed app (about 6.5 MB to the download) to run a 1.2 MB model. The network is small, so this library computes it directly: the STFT as a Hann-windowed 256-point FFT (the model's STFT basis is exactly that, to 8e-8), four 1-D convolutions and one LSTM cell, with no allocation per frame.
+## Why you might want it
 
-|  | ONNX Runtime + model | this library |
-|---|---|---|
-| Added to the app | ~18 MB native lib per ABI + 2.2 MB model | 1.1 MB jar (weights included) |
-| Native code | yes | none (JVM, Android, Wear OS) |
-| CPU on a phone | — | Galaxy A73: ~1.5 ms per 32 ms frame (~5% of one core); ~15% with power saving on |
+Most apps decide "is the user still talking?" by volume. That breaks in two common cases:
 
-The output is checked against ONNX Runtime running the official model, frame by frame: 188 frames of speech and noise, max difference < 0.001 (`SileroVadTest`).
+- **A loud room.** A fan, traffic or a TV is as loud as the voice, so the app never sees silence and never stops recording.
+- **A quiet voice.** Someone talks softly, or drops their voice mid-sentence, and the app thinks they finished and cuts them off.
+
+Silero VAD is a small neural network that recognises the *sound* of a human voice, not its loudness. In published comparisons it is clearly more accurate than the widely used WebRTC VAD, and it is MIT licensed.
+
+The usual way to run it on Android is ONNX Runtime. That adds about **18 MB per ABI** to the installed app (about 6.5 MB to the download) to run a model that is only 1.2 MB. This library computes the same network in plain Kotlin instead.
+
+## How it compares
+
+|  | Volume threshold | WebRTC VAD | Silero + ONNX Runtime | **this library** |
+|---|---|---|---|---|
+| Hears a voice, not just loudness | no | partly | yes | yes |
+| Accuracy in noise | poor | lower than Silero | good | same as Silero (see below) |
+| Added to your app | nothing | a small native library | ~18 MB native per ABI + 2.2 MB model | **1.1 MB jar, no native code** |
+| Runs on | anywhere | needs JNI | needs JNI per ABI | any JVM: Android, Wear OS, desktop, server |
+
+**Same results as the official model.** The tests feed 188 frames of real speech and noise through this code and through ONNX Runtime running the official `silero_vad.onnx`. Every frame agrees to within 0.001.
+
+**Fast enough for a watch.** On a Galaxy A73 a 32 ms frame takes about 1.5 ms, about 5% of one core. With the phone's power saving on it takes about 15%. The STFT is done as an FFT (the model's STFT is exactly a Hann-windowed DFT), and nothing is allocated per frame.
+
+What it did in a real app: we tested 16 recordings, a sentence that drops 8 dB halfway, mixed with steady noise or a crowd at −5 to +10 dB SNR.
+
+| | Sentences cut off before the end |
+|---|---|
+| fixed volume threshold | 4 of 16 |
+| threshold that follows the noise floor | 6 of 16 |
+| **Silero (this library)** | **0 of 16** |
+
+With steady noise it also stopped 1.9–2.0 s after the speaker finished, every time.
+
+## Limits
+
+Know these before you use it:
+
+- **16 kHz only.** The model's 8 kHz branch is not included. Resample first.
+- **One stream per instance.** The model keeps memory between frames, and an instance is not thread-safe. For another stream use `vad.fresh()`, which shares the weights and has its own memory.
+- **It hears every voice.** In a crowd, other people count as speech too. It tells you *someone* is talking, not *who*.
+- **CPU only.** There is no GPU or NNAPI path. For one stream that is plenty. For hundreds of streams on a server, ONNX Runtime will be faster.
+- **Close, not bit-identical.** The numbers match ONNX Runtime to within 0.001, not exactly.
+- **Silero v5 weights only.** Another model version would need a new export (see below).
+- **Soft voices.** Silero hears a soft voice better if you raise its level first. We boost each 100 ms chunk up to 4×, keeping the peak under 30000, before the frames go in.
+
+## Install
+
+Through [JitPack](https://jitpack.io/#Junhui20/silero-vad-kotlin):
+
+```kotlin
+// settings.gradle.kts
+dependencyResolutionManagement { repositories { maven("https://jitpack.io") } }
+
+// build.gradle.kts
+dependencies { implementation("com.github.Junhui20:silero-vad-kotlin:v0.1.0") }
+```
+
+Or copy `SileroVad.kt` and `silero_vad_v5_16k.bin` into your project. That is the whole library.
 
 ## Use
 
 ```kotlin
-val vad = SileroVad()                    // loads the bundled weights
+val vad = SileroVad()
+
 // 16 kHz mono, 512 samples (32 ms) at a time
-val p: Float = vad.process(frame)        // ShortArray (16-bit PCM) or FloatArray in -1..1
-val speech = p >= 0.5f
-vad.reset()                              // between recordings
-val other = vad.fresh()                  // a second stream: shares the weights, own state
+fun onAudio(frame: ShortArray) {                // or FloatArray scaled to -1..1
+    val speaking = vad.process(frame) >= 0.5f
+}
+
+vad.reset()                                     // before a new recording
+val second = vad.fresh()                        // a second, independent stream
 ```
 
-- The model keeps state from frame to frame. Use one instance per audio stream. An instance is not thread-safe.
-- Input must be 16 kHz. The 8 kHz branch of the model is not included.
-- Quiet input: Silero hears a soft voice better if you raise it first. In our app we boost each 100 ms chunk up to 4×, keeping the peak under 30000, before the frames go in.
+A simple "stop when they finish" rule: remember when `speaking` was last true, and stop once that was 2 seconds ago.
 
 ## How the weights were made
 
-`tools/export_silero.py` reads `silero_vad.onnx` (v5) and writes `silero_vad_v5_16k.bin`. The file is an 8-byte tag followed by the float32 tensors in a fixed order. The script also writes the golden audio and the ONNX Runtime outputs that the tests compare against.
-
-## Where it came from
-
-It was written for Voicecat, a voice-typing app, to decide when the speaker has finished talking. On 16 test clips (speech that drops 8 dB halfway, mixed with steady noise or a crowd at -5 to +10 dB SNR), it compared with the volume rules we used before:
-
-- volume threshold: 4 of 16 sentences cut off before the end;
-- threshold that follows the noise floor: 6 of 16 cut off;
-- Silero: 0 cut off, and with steady noise it stopped 1.9–2.0 s after the speaker finished.
-
-In a crowd, Silero hears the other people too, so it does not stop on its own there.
+`tools/export_silero.py` reads the official `silero_vad.onnx` (v5) and writes `silero_vad_v5_16k.bin`. The file is an 8-byte tag followed by the float32 tensors in a fixed order. The same script writes the audio and the ONNX Runtime outputs that the tests compare against. Run `./gradlew test` to check.
 
 ## License
 
-MIT. The model and weights are © Silero Team (MIT). See [LICENSE](LICENSE).
+MIT. The model and weights are © Silero Team, also under MIT. See [LICENSE](LICENSE).
