@@ -13,49 +13,23 @@ import kotlin.math.tanh
  *
  * Feed 512-sample frames (32 ms) scaled to -1..1 to [process]; it returns the chance (0..1) that the frame is speech.
  * The model keeps state between frames, so use one instance per audio stream, and [reset] it between streams.
- * Not thread-safe.
+ * Not thread-safe. [fresh] gives another instance that shares the (read-only) weights, for a second stream.
  *
- * The network (STFT, four 1-D convolutions, one LSTM cell, about 0.7 M multiply-adds per frame) is computed directly
- * from the official weights; the test suite checks every frame against ONNX Runtime on the official ONNX model.
+ * The network is computed directly from the official weights: the STFT as a Hann-windowed 256-point FFT (the model's
+ * basis is exactly that), four 1-D convolutions and one LSTM cell, with no allocation per frame; the test suite checks every frame against ONNX Runtime on the official ONNX model.
  *
  * Model and weights: Silero VAD, Copyright (c) Silero Team, MIT License, https://github.com/snakers4/silero-vad
  */
-class SileroVad(weights: InputStream = bundledWeights()) {
-    private val basis: FloatArray          // [258][256]: 129 real then 129 imaginary filters
-    private val convW: Array<FloatArray>
-    private val convB: Array<FloatArray>
-    private val wIh: FloatArray            // [512][128]
-    private val wHh: FloatArray
-    private val bIh: FloatArray
-    private val bHh: FloatArray
-    private val outW: FloatArray           // [128]
-    private val outB: Float
+class SileroVad private constructor(private val w: Weights) {
+    constructor(weights: InputStream = bundledWeights()) : this(Weights(weights))
+
+    /** a new instance for another recording: the same weights (read only), fresh memory */
+    fun fresh(): SileroVad = SileroVad(w)
+
 
     private val h = FloatArray(HIDDEN)
     private val c = FloatArray(HIDDEN)
     private val context = FloatArray(CONTEXT)
-
-    init {
-        val all = DataInputStream(weights).use { it.readBytes() }
-        val buf = ByteBuffer.wrap(all).order(ByteOrder.LITTLE_ENDIAN)
-        val tag = ByteArray(8).also { buf.get(it) }
-        require(String(tag, 0, 5) == "SVAD5") { "not a Silero v5 weight file" }
-        fun take(n: Int) = FloatArray(n).also { buf.asFloatBuffer().get(it); buf.position(buf.position() + n * 4) }
-        basis = take(2 * BINS * WINDOW)
-        convW = Array(4) { FloatArray(0) }
-        convB = Array(4) { FloatArray(0) }
-        for (k in 0 until 4) {
-            convW[k] = take(CONV_OUT[k] * CONV_IN[k] * 3)
-            convB[k] = take(CONV_OUT[k])
-        }
-        wIh = take(4 * HIDDEN * HIDDEN)
-        wHh = take(4 * HIDDEN * HIDDEN)
-        bIh = take(4 * HIDDEN)
-        bHh = take(4 * HIDDEN)
-        outW = take(HIDDEN)
-        outB = take(1)[0]
-        require(!buf.hasRemaining()) { "weight file has ${buf.remaining()} extra bytes" }
-    }
 
     /** a new recording: forget the last one */
     fun reset() {
@@ -72,40 +46,44 @@ class SileroVad(weights: InputStream = bundledWeights()) {
     fun process(frame: FloatArray): Float {
         require(frame.size == FRAME)
         // context + frame, then 64 samples reflected on the right: 640 samples
-        val x = FloatArray(CONTEXT + FRAME + PAD)
         context.copyInto(x)
         frame.copyInto(x, CONTEXT)
         val n = CONTEXT + FRAME
         for (i in 0 until PAD) x[n + i] = x[n - 2 - i]
         frame.copyInto(context, 0, FRAME - CONTEXT, FRAME)
 
-        // STFT magnitude: [129][4]
-        val frames = (x.size - WINDOW) / HOP + 1
-        var feat = Array(BINS) { FloatArray(frames) }
-        for (t in 0 until frames) {
+        // STFT magnitude [129][4]: the model's basis is a periodic-Hann-windowed DFT (checked against the weights,
+        // max difference 8e-8), so a 256-point FFT gives the same numbers for ~1/15 of the work
+        for (t in 0 until FRAMES) {
             val off = t * HOP
-            for (b in 0 until BINS) {
-                var re = 0f; var im = 0f
-                val rb = b * WINDOW; val ib = (b + BINS) * WINDOW
-                for (j in 0 until WINDOW) {
-                    val s = x[off + j]
-                    re += basis[rb + j] * s
-                    im += basis[ib + j] * s
-                }
-                feat[b][t] = sqrt(re * re + im * im)
+            for (j in 0 until WINDOW) {
+                val r = BITREV[j]
+                re[r] = x[off + j] * HANN[j]
+                im[r] = 0f
             }
+            fft(re, im)
+            for (b in 0 until BINS) feat0[b * FRAMES + t] = sqrt(re[b] * re[b] + im[b] * im[b])
         }
-        for (k in 0 until 4) feat = conv(feat, convW[k], convB[k], CONV_OUT[k], STRIDE[k])
+        val convW = w.convW; val convB = w.convB
+        conv(feat0, BINS, FRAMES, convW[0], convB[0], CONV_OUT[0], STRIDE[0], f1)
+        val l1 = (FRAMES - 1) / STRIDE[0] + 1
+        conv(f1, CONV_OUT[0], l1, convW[1], convB[1], CONV_OUT[1], STRIDE[1], f2)
+        val l2 = (l1 - 1) / STRIDE[1] + 1
+        conv(f2, CONV_OUT[1], l2, convW[2], convB[2], CONV_OUT[2], STRIDE[2], f3)
+        val l3 = (l2 - 1) / STRIDE[2] + 1
+        conv(f3, CONV_OUT[2], l3, convW[3], convB[3], CONV_OUT[3], STRIDE[3], f4)
+        val l4 = (l3 - 1) / STRIDE[3] + 1
 
-        // LSTM cell on time step 0 (gates i, f, g, o)
-        val gates = FloatArray(4 * HIDDEN)
+        // LSTM cell on time step 0 (gates i, f, g, o); the weights in locals so the inner loop reads plain arrays
+        val wIh = w.wIh; val wHh = w.wHh; val bIh = w.bIh; val bHh = w.bHh; val outW = w.outW
+        val h = h; val f4 = f4; val gates = gates
         for (g in 0 until 4 * HIDDEN) {
             var s = bIh[g] + bHh[g]
             val row = g * HIDDEN
-            for (j in 0 until HIDDEN) s += wIh[row + j] * feat[j][0] + wHh[row + j] * h[j]
+            for (j in 0 until HIDDEN) s += wIh[row + j] * f4[j * l4] + wHh[row + j] * h[j]
             gates[g] = s
         }
-        var out = outB
+        var out = w.outB
         for (j in 0 until HIDDEN) {
             val i = sigmoid(gates[j])
             val f = sigmoid(gates[HIDDEN + j])
@@ -118,28 +96,96 @@ class SileroVad(weights: InputStream = bundledWeights()) {
         return sigmoid(out)
     }
 
-    /** 1-D convolution, kernel 3, padding 1, then ReLU */
-    private fun conv(inp: Array<FloatArray>, w: FloatArray, b: FloatArray, outCh: Int, stride: Int): Array<FloatArray> {
-        val inCh = inp.size
-        val len = inp[0].size
-        val outLen = (len + 2 - 3) / stride + 1
-        return Array(outCh) { o ->
-            FloatArray(outLen) { t ->
+    // working memory, reused every frame (no allocation per 32 ms)
+    private val x = FloatArray(CONTEXT + FRAME + PAD)
+    private val re = FloatArray(WINDOW)
+    private val im = FloatArray(WINDOW)
+    private val feat0 = FloatArray(BINS * FRAMES)
+    private val f1 = FloatArray(CONV_OUT[0] * FRAMES)
+    private val f2 = FloatArray(CONV_OUT[1] * FRAMES)
+    private val f3 = FloatArray(CONV_OUT[2] * FRAMES)
+    private val f4 = FloatArray(CONV_OUT[3] * FRAMES)
+    private val gates = FloatArray(4 * HIDDEN)
+
+    /** 1-D convolution, kernel 3, padding 1, then ReLU; [inp] is [inCh][len] flat, [out] gets [outCh][outLen] */
+    private fun conv(inp: FloatArray, inCh: Int, len: Int, w: FloatArray, b: FloatArray, outCh: Int, stride: Int, out: FloatArray) {
+        val outLen = (len - 1) / stride + 1
+        for (o in 0 until outCh) {
+            for (t in 0 until outLen) {
                 var s = b[o]
+                val p0 = t * stride - 1
                 for (ic in 0 until inCh) {
                     val wb = (o * inCh + ic) * 3
-                    val row = inp[ic]
-                    for (k in 0 until 3) {
-                        val p = t * stride + k - 1
-                        if (p in 0 until len) s += w[wb + k] * row[p]
-                    }
+                    val rb = ic * len
+                    if (p0 >= 0) s += w[wb] * inp[rb + p0]
+                    if (p0 + 1 < len) s += w[wb + 1] * inp[rb + p0 + 1]
+                    if (p0 + 2 < len) s += w[wb + 2] * inp[rb + p0 + 2]
                 }
-                maxOf(0f, s)
+                out[o * outLen + t] = if (s > 0f) s else 0f
             }
         }
     }
 
+    /** in-place radix-2 FFT of [WINDOW] points, input already in bit-reversed order */
+    private fun fft(re: FloatArray, im: FloatArray) {
+        var size = 2
+        while (size <= WINDOW) {
+            val half = size / 2
+            val step = WINDOW / size
+            var start = 0
+            while (start < WINDOW) {
+                for (k in 0 until half) {
+                    val wr = COS[k * step]
+                    val wi = -SIN[k * step]
+                    val a = start + k
+                    val b = a + half
+                    val tr = re[b] * wr - im[b] * wi
+                    val ti = re[b] * wi + im[b] * wr
+                    re[b] = re[a] - tr; im[b] = im[a] - ti
+                    re[a] += tr; im[a] += ti
+                }
+                start += size
+            }
+            size *= 2
+        }
+    }
+
     private fun sigmoid(v: Float) = 1f / (1f + exp(-v))
+
+
+    private class Weights(weights: InputStream) {
+        val basis: FloatArray          // [258][256]: 129 real then 129 imaginary filters
+        val convW: Array<FloatArray>
+        val convB: Array<FloatArray>
+        val wIh: FloatArray            // [512][128]
+        val wHh: FloatArray
+        val bIh: FloatArray
+        val bHh: FloatArray
+        val outW: FloatArray           // [128]
+        val outB: Float
+
+        init {
+            val all = DataInputStream(weights).use { it.readBytes() }
+            val buf = ByteBuffer.wrap(all).order(ByteOrder.LITTLE_ENDIAN)
+            val tag = ByteArray(8).also { buf.get(it) }
+            require(String(tag, 0, 5) == "SVAD5") { "not a Silero v5 weight file" }
+            fun take(n: Int) = FloatArray(n).also { buf.asFloatBuffer().get(it); buf.position(buf.position() + n * 4) }
+            basis = take(2 * BINS * WINDOW)
+            convW = Array(4) { FloatArray(0) }
+            convB = Array(4) { FloatArray(0) }
+            for (k in 0 until 4) {
+                convW[k] = take(CONV_OUT[k] * CONV_IN[k] * 3)
+                convB[k] = take(CONV_OUT[k])
+            }
+            wIh = take(4 * HIDDEN * HIDDEN)
+            wHh = take(4 * HIDDEN * HIDDEN)
+            bIh = take(4 * HIDDEN)
+            bHh = take(4 * HIDDEN)
+            outW = take(HIDDEN)
+            outB = take(1)[0]
+            require(!buf.hasRemaining()) { "weight file has ${buf.remaining()} extra bytes" }
+        }
+    }
 
     companion object {
         /** the weight file bundled in this library's resources */
@@ -155,6 +201,12 @@ class SileroVad(weights: InputStream = bundledWeights()) {
         private val CONV_IN = intArrayOf(129, 128, 64, 64)
         private val CONV_OUT = intArrayOf(128, 64, 64, 128)
         private val STRIDE = intArrayOf(1, 2, 2, 1)
+        /** STFT frames per call: (640 − 256) / 128 + 1 */
+        private const val FRAMES = (CONTEXT + FRAME + PAD - WINDOW) / HOP + 1
+        private val HANN = FloatArray(WINDOW) { (0.5 - 0.5 * kotlin.math.cos(2 * Math.PI * it / WINDOW)).toFloat() }
+        private val COS = FloatArray(WINDOW / 2) { kotlin.math.cos(2 * Math.PI * it / WINDOW).toFloat() }
+        private val SIN = FloatArray(WINDOW / 2) { kotlin.math.sin(2 * Math.PI * it / WINDOW).toFloat() }
+        private val BITREV = IntArray(WINDOW) { i -> Integer.reverse(i) ushr (32 - 8) }
     }
 }
 

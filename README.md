@@ -4,13 +4,13 @@
 
 Silero VAD tells you whether 32 ms of audio is someone talking. It works from the sound of a voice, not from how loud the audio is. A fan or traffic as loud as the speaker is not counted as speech, and a soft voice still is.
 
-On Android, the usual way to run it is ONNX Runtime. That adds about 18 MB per ABI to the installed app (about 6.5 MB to the download) to run a 1.2 MB model. The network is small: an STFT, four 1-D convolutions and one LSTM cell, about 0.7 M multiply-adds per frame. So this library computes it directly.
+On Android, the usual way to run it is ONNX Runtime. That adds about 18 MB per ABI to the installed app (about 6.5 MB to the download) to run a 1.2 MB model. The network is small, so this library computes it directly: the STFT as a Hann-windowed 256-point FFT (the model's STFT basis is exactly that, to 8e-8), four 1-D convolutions and one LSTM cell, with no allocation per frame.
 
 |  | ONNX Runtime + model | this library |
 |---|---|---|
 | Added to the app | ~18 MB native lib per ABI + 2.2 MB model | 1.1 MB jar (weights included) |
 | Native code | yes | none (JVM, Android, Wear OS) |
-| Time per 32 ms frame | — | 0.47 ms on a laptop CPU, one thread |
+| CPU on a phone | — | Galaxy A73: ~1.5 ms per 32 ms frame (~5% of one core); ~15% with power saving on |
 
 The output is checked against ONNX Runtime running the official model, frame by frame: 188 frames of speech and noise, max difference < 0.001 (`SileroVadTest`).
 
@@ -22,6 +22,7 @@ val vad = SileroVad()                    // loads the bundled weights
 val p: Float = vad.process(frame)        // ShortArray (16-bit PCM) or FloatArray in -1..1
 val speech = p >= 0.5f
 vad.reset()                              // between recordings
+val other = vad.fresh()                  // a second stream: shares the weights, own state
 ```
 
 - The model keeps state from frame to frame. Use one instance per audio stream. An instance is not thread-safe.
