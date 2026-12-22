@@ -1,4 +1,4 @@
-package dev.junhui.silerovad
+package io.github.junhui20.silerovad
 
 import java.io.DataInputStream
 import java.io.InputStream
