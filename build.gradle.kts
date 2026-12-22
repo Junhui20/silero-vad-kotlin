@@ -4,7 +4,7 @@ plugins {
     `maven-publish`
 }
 
-group = "dev.junhui"
+group = "io.github.junhui20"
 version = "0.1.0"
 
 repositories { mavenCentral() }

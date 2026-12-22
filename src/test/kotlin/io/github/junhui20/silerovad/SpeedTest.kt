@@ -1,4 +1,4 @@
-package dev.junhui.silerovad
+package io.github.junhui20.silerovad
 
 import org.junit.Assert.assertTrue
 import org.junit.Test

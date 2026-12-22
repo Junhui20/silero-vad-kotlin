@@ -11,7 +11,7 @@ b = [a.g for n in m.graph.node if n.op_type == "If" for a in n.attribute if a.na
 W = {i.name.replace("16k/", ""): numpy_helper.to_array(i).astype(np.float32) for i in b.initializer}
 ORDER = ["stft.forward_basis_buffer"] + [f"encoder.{k}.reparam_conv.{p}" for k in range(4) for p in ("weight", "bias")] + \
     ["decoder.rnn.weight_ih", "decoder.rnn.weight_hh", "decoder.rnn.bias_ih", "decoder.rnn.bias_hh", "decoder.decoder.2.weight", "decoder.decoder.2.bias"]
-with open("src/main/resources/dev/junhui/silerovad/silero_vad_v5_16k.bin", "wb") as f:
+with open("src/main/resources/io/github/junhui20/silerovad/silero_vad_v5_16k.bin", "wb") as f:
     f.write(b"SVAD5\0\0\0")
     for k in ORDER:
         a = W[k]; print(k, a.shape); f.write(np.ascontiguousarray(a).astype("<f4").tobytes())
