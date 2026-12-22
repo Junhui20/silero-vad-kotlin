@@ -35,7 +35,7 @@ val other = vad.fresh()                  // a second stream: shares the weights,
 
 ## Where it came from
 
-It was written for [Voicecat](https://play.google.com/store/apps/details?id=com.ccat.voicecat), a voice-typing app, to decide when the speaker has finished talking. On 16 test clips (speech that drops 8 dB halfway, mixed with steady noise or a crowd at -5 to +10 dB SNR), it compared with the volume rules we used before:
+It was written for Voicecat, a voice-typing app, to decide when the speaker has finished talking. On 16 test clips (speech that drops 8 dB halfway, mixed with steady noise or a crowd at -5 to +10 dB SNR), it compared with the volume rules we used before:
 
 - volume threshold: 4 of 16 sentences cut off before the end;
 - threshold that follows the noise floor: 6 of 16 cut off;
