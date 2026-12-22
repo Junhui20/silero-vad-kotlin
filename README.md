@@ -1,5 +1,7 @@
 # silero-vad-kotlin
 
+![A cat with headphones perks up at a voice and ignores a fan and a car](docs/hero.jpg)
+
 **Voice activity detection for Android and the JVM in one small Kotlin file.** It tells you, every 32 ms, whether someone is talking. It runs the [Silero VAD](https://github.com/snakers4/silero-vad) v5 model without ONNX Runtime and without native code.
 
 ```kotlin
@@ -14,6 +16,8 @@ Most apps decide "is the user still talking?" by volume. That breaks in two comm
 
 - **A loud room.** A fan, traffic or a TV is as loud as the voice, so the app never sees silence and never stops recording.
 - **A quiet voice.** Someone talks softly, or drops their voice mid-sentence, and the app thinks they finished and cuts them off.
+
+![Volume: a fan never lets it stop, a whisper gets cut off. Voice: the fan is ignored, the whisper is heard.](docs/volume-vs-voice.jpg)
 
 Silero VAD is a small neural network that recognises the *sound* of a human voice, not its loudness. In published comparisons it is clearly more accurate than the widely used WebRTC VAD, and it is MIT licensed.
 
