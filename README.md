@@ -29,12 +29,14 @@ The usual way to run it on Android is ONNX Runtime. That adds about **18 MB per 
 |---|---|---|---|---|
 | Hears a voice, not just loudness | no | partly | yes | yes |
 | Accuracy in noise | poor | lower than Silero | good | same as Silero (see below) |
-| Added to your app | nothing | a small native library | ~18 MB native per ABI + 2.2 MB model | **1.1 MB jar, no native code** |
-| Runs on | anywhere | needs JNI | needs JNI per ABI | any JVM: Android, Wear OS, desktop, server |
+| Added to your app | nothing | a small native library | ~18 MB native per ABI + 2.2 MB model | **1.1 MB jar, no native code** (+ optional ~10–18 KB C/NEON JNI for watches) |
+| Runs on | anywhere | needs JNI | needs JNI per ABI | any JVM: Android, desktop, server (Wear OS: use the optional JNI below) |
 
 **Same results as the official model.** The tests feed 188 frames of real speech and noise through this code and through ONNX Runtime running the official `silero_vad.onnx`. Every frame agrees to within 0.001.
 
-**Fast enough for a watch.** On a Galaxy A73 a 32 ms frame takes about 1.5 ms, about 5% of one core. With the phone's power saving on it takes about 15%. The STFT is done as an FFT (the model's STFT is exactly a Hann-windowed DFT), and nothing is allocated per frame.
+**Fast on phones and desktops; use the optional JNI on Wear OS.** On a Galaxy A73 a 32 ms frame takes about 1.5 ms (~5% of one core, ~15% with power saving on). The STFT is done as an FFT (the model's STFT is exactly a Hann-windowed DFT), and nothing is allocated per frame.
+
+On a real 32-bit Wear OS watch (Galaxy Watch6, Exynos W930 Cortex-A55), however, plain Kotlin is too slow: 51–72 ms per 100 ms of audio once warm, up to 170–514 ms when throttled, and ~1.7 s on the first cold chunk before JIT warms up. For Wear OS or low-end 32-bit Android, see the optional `android-jni/` C + NEON backend below — it adds ~9.4 KB (`armeabi-v7a`) / ~18 KB (`arm64-v8a`) and drops 100 ms of audio to **4–5 ms** on a Cortex-A55 little core with no cold-start stall.
 
 What it did in a real app: we tested 16 recordings, a sentence that drops 8 dB halfway, mixed with steady noise or a crowd at −5 to +10 dB SNR.
 
@@ -67,10 +69,24 @@ Through [JitPack](https://jitpack.io/#Junhui20/silero-vad-kotlin):
 dependencyResolutionManagement { repositories { maven("https://jitpack.io") } }
 
 // build.gradle.kts
-dependencies { implementation("com.github.Junhui20:silero-vad-kotlin:v0.1.0") }
+dependencies { implementation("com.github.Junhui20:silero-vad-kotlin:v0.2.0") }
 ```
 
 Or copy `SileroVad.kt` and `silero_vad_v5_16k.bin` into your project. That is the whole library.
+
+### Optional C + NEON JNI (for Wear OS / 32-bit Android)
+
+The main jar stays pure Kotlin with no native binaries. If you run on a Wear OS watch or slow 32-bit ARM device, copy `android-jni/silero_vad_jni.c` and `android-jni/CMakeLists.txt` into your Android module's `src/main/cpp/` and hook it up in `build.gradle.kts`:
+
+```kotlin
+android {
+    externalNativeBuild {
+        cmake { path = file("src/main/cpp/CMakeLists.txt") }
+    }
+}
+```
+
+`SileroVad` tries `System.loadLibrary("silero_vad_jni")` at startup and uses it automatically when present (falling back to plain Kotlin in JVM unit tests). The compiled `.so` is ~9.4 KB on `armeabi-v7a` and ~18 KB on `arm64-v8a`, 16 KB ELF page-aligned for Android 15+, and agrees with ONNX Runtime to within `7e-7` across all 188 golden frames.
 
 ## Use
 
