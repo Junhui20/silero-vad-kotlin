@@ -23,6 +23,9 @@ import kotlin.math.tanh
 class SileroVad private constructor(private val w: Weights) {
     constructor(weights: InputStream = bundledWeights()) : this(Weights(weights))
 
+    /** true when the optional native C + NEON library (`libsilero_vad_jni.so`) is loaded and in use */
+    val usingNative: Boolean get() = w.nativeHandle != 0L
+
     /** a new instance for another recording: the same weights (read only), fresh memory */
     fun fresh(): SileroVad = SileroVad(w)
 
@@ -45,6 +48,9 @@ class SileroVad private constructor(private val w: Weights) {
     /** [frame]: [FRAME] samples scaled to -1..1. Returns the chance (0..1) that it is voice. */
     fun process(frame: FloatArray): Float {
         require(frame.size == FRAME)
+        if (w.nativeHandle != 0L) {
+            return nativeProcess(w.nativeHandle, frame, context, h, c)
+        }
         // context + frame, then 64 samples reflected on the right: 640 samples
         context.copyInto(x)
         frame.copyInto(x, CONTEXT)
@@ -154,6 +160,7 @@ class SileroVad private constructor(private val w: Weights) {
 
 
     private class Weights(weights: InputStream) {
+        val nativeHandle: Long
         val basis: FloatArray          // [258][256]: 129 real then 129 imaginary filters
         val convW: Array<FloatArray>
         val convB: Array<FloatArray>
@@ -166,28 +173,62 @@ class SileroVad private constructor(private val w: Weights) {
 
         init {
             val all = DataInputStream(weights).use { it.readBytes() }
-            val buf = ByteBuffer.wrap(all).order(ByteOrder.LITTLE_ENDIAN)
-            val tag = ByteArray(8).also { buf.get(it) }
-            require(String(tag, 0, 5) == "SVAD5") { "not a Silero v5 weight file" }
-            fun take(n: Int) = FloatArray(n).also { buf.asFloatBuffer().get(it); buf.position(buf.position() + n * 4) }
-            basis = take(2 * BINS * WINDOW)
-            convW = Array(4) { FloatArray(0) }
-            convB = Array(4) { FloatArray(0) }
-            for (k in 0 until 4) {
-                convW[k] = take(CONV_OUT[k] * CONV_IN[k] * 3)
-                convB[k] = take(CONV_OUT[k])
+            require(all.size >= 8 && String(all, 0, 5) == "SVAD5") { "not a Silero v5 weight file" }
+            val handle = if (nativeLoaded) nativeLoadWeights(all) else 0L
+            if (handle != 0L) {
+                nativeHandle = handle
+                basis = FloatArray(0)
+                convW = emptyArray()
+                convB = emptyArray()
+                wIh = FloatArray(0)
+                wHh = FloatArray(0)
+                bIh = FloatArray(0)
+                bHh = FloatArray(0)
+                outW = FloatArray(0)
+                outB = 0f
+            } else {
+                nativeHandle = 0L
+                val buf = ByteBuffer.wrap(all).order(ByteOrder.LITTLE_ENDIAN)
+                buf.position(8)
+                fun take(n: Int) = FloatArray(n).also { buf.asFloatBuffer().get(it); buf.position(buf.position() + n * 4) }
+                basis = take(2 * BINS * WINDOW)
+                convW = Array(4) { FloatArray(0) }
+                convB = Array(4) { FloatArray(0) }
+                for (k in 0 until 4) {
+                    convW[k] = take(CONV_OUT[k] * CONV_IN[k] * 3)
+                    convB[k] = take(CONV_OUT[k])
+                }
+                wIh = take(4 * HIDDEN * HIDDEN)
+                wHh = take(4 * HIDDEN * HIDDEN)
+                bIh = take(4 * HIDDEN)
+                bHh = take(4 * HIDDEN)
+                outW = take(HIDDEN)
+                outB = take(1)[0]
+                require(!buf.hasRemaining()) { "weight file has ${buf.remaining()} extra bytes" }
             }
-            wIh = take(4 * HIDDEN * HIDDEN)
-            wHh = take(4 * HIDDEN * HIDDEN)
-            bIh = take(4 * HIDDEN)
-            bHh = take(4 * HIDDEN)
-            outW = take(HIDDEN)
-            outB = take(1)[0]
-            require(!buf.hasRemaining()) { "weight file has ${buf.remaining()} extra bytes" }
         }
     }
 
     companion object {
+        private val nativeLoaded: Boolean = try {
+            System.loadLibrary("silero_vad_jni")
+            true
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        }
+
+        @JvmStatic
+        private external fun nativeLoadWeights(data: ByteArray): Long
+
+        @JvmStatic
+        private external fun nativeProcess(
+            weightsHandle: Long,
+            frame: FloatArray,
+            context: FloatArray,
+            h: FloatArray,
+            c: FloatArray,
+        ): Float
+
         /** the weight file bundled in this library's resources */
         const val WEIGHTS = "silero_vad_v5_16k.bin"
         const val SAMPLE_RATE = 16_000
