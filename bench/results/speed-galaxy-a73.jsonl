@@ -1,0 +1,12 @@
+{"engine":"kotlin","frames":9375,"passes":5,"load_ms":31.8,"first_frame_ms":9.00,"first_second_ms":45.1,"median_us":578.9,"mean_us":584.3,"p99_us":681.7,"checksum":34561.352}
+{"engine":"ort1","frames":9375,"passes":5,"load_ms":114.1,"first_frame_ms":2.26,"first_second_ms":13.4,"median_us":302.2,"mean_us":310.1,"p99_us":409.2,"checksum":34561.348}
+{"engine":"ort","frames":9375,"passes":5,"load_ms":101.9,"first_frame_ms":1.84,"first_second_ms":12.0,"median_us":235.9,"mean_us":242.3,"p99_us":295.0,"checksum":34561.348}
+{"engine":"kotlin+jni","frames":9375,"passes":5,"load_ms":26.1,"first_frame_ms":0.23,"first_second_ms":4.1,"median_us":115.1,"mean_us":117.0,"p99_us":144.0,"checksum":34561.350}
+{"engine":"kotlin","frames":9375,"passes":5,"load_ms":27.4,"first_frame_ms":8.93,"first_second_ms":46.1,"median_us":573.4,"mean_us":582.1,"p99_us":670.4,"checksum":34561.352}
+{"engine":"ort1","frames":9375,"passes":5,"load_ms":102.2,"first_frame_ms":1.51,"first_second_ms":12.6,"median_us":300.2,"mean_us":309.9,"p99_us":426.6,"checksum":34561.348}
+{"engine":"ort","frames":9375,"passes":5,"load_ms":104.8,"first_frame_ms":3.36,"first_second_ms":16.2,"median_us":231.7,"mean_us":237.8,"p99_us":283.6,"checksum":34561.348}
+{"engine":"kotlin+jni","frames":9375,"passes":5,"load_ms":25.9,"first_frame_ms":0.22,"first_second_ms":4.2,"median_us":117.2,"mean_us":119.1,"p99_us":147.2,"checksum":34561.350}
+{"engine":"kotlin","frames":9375,"passes":5,"load_ms":28.5,"first_frame_ms":8.94,"first_second_ms":46.2,"median_us":573.6,"mean_us":580.6,"p99_us":675.9,"checksum":34561.352}
+{"engine":"ort1","frames":9375,"passes":5,"load_ms":103.6,"first_frame_ms":1.65,"first_second_ms":12.8,"median_us":305.6,"mean_us":315.8,"p99_us":425.7,"checksum":34561.348}
+{"engine":"ort","frames":9375,"passes":5,"load_ms":104.7,"first_frame_ms":2.22,"first_second_ms":15.3,"median_us":244.4,"mean_us":373.1,"p99_us":2563.3,"checksum":34561.348}
+{"engine":"kotlin+jni","frames":9375,"passes":5,"load_ms":21.4,"first_frame_ms":0.19,"first_second_ms":3.6,"median_us":113.6,"mean_us":108.9,"p99_us":141.9,"checksum":34561.350}

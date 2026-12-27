@@ -19,9 +19,9 @@ Most apps decide "is the user still talking?" by volume. That breaks in two comm
 
 ![Volume: a fan never lets it stop, a whisper gets cut off. Voice: the fan is ignored, the whisper is heard.](docs/volume-vs-voice.jpg)
 
-Silero VAD is a small neural network that recognises the *sound* of a human voice, not its loudness. In published comparisons it is clearly more accurate than the widely used WebRTC VAD, and it is MIT licensed.
+Silero VAD is a small neural network that recognises the *sound* of a human voice, not its loudness. In [our benchmark](bench/README.md) it lets through about a fifth of the noise that the widely used WebRTC VAD does, and it is MIT licensed.
 
-The usual way to run it on Android is ONNX Runtime. That adds about **18 MB per ABI** to the installed app (about 6.5 MB to the download) to run a model that is only 1.2 MB. This library computes the same network in plain Kotlin instead.
+The usual way to run it on Android is ONNX Runtime. That adds about **36 MB per ABI** to the installed app (about 14 MB to the download; ONNX Runtime 1.32.0, arm64) to run a model that is only 2.2 MB. This library computes the same network in plain Kotlin instead.
 
 ## How it compares
 
@@ -29,10 +29,22 @@ The usual way to run it on Android is ONNX Runtime. That adds about **18 MB per 
 |---|---|---|---|---|
 | Hears a voice, not just loudness | no | partly | yes | yes |
 | Accuracy in noise | poor | lower than Silero | good | same as Silero (see below) |
-| Added to your app | nothing | a small native library | ~18 MB native per ABI + 2.2 MB model | **1.1 MB jar, no native code** (+ optional ~10–18 KB C/NEON JNI for watches) |
+| Added to your app | nothing | a small native library | ~36 MB native per ABI + 2.2 MB model | **1.1 MB jar, no native code** (+ optional ~10–18 KB C/NEON JNI for watches) |
 | Runs on | anywhere | needs JNI | needs JNI per ABI | any JVM: Android, desktop, server (Wear OS: use the optional JNI below) |
 
-**Same results as the official model.** The tests feed 188 frames of real speech and noise through this code and through ONNX Runtime running the official `silero_vad.onnx`. Every frame agrees to within 0.001.
+**Same results as the official model.** The tests feed 188 frames of real speech and noise through this code and through ONNX Runtime running the official `silero_vad.onnx`. Every frame agrees to within 0.001. The benchmark repeats this on 470,866 frames: the largest difference is 0.00003 and the speech / not-speech decision never differs.
+
+## Benchmark
+
+![Accuracy in noise against WebRTC VAD and a volume threshold, and time per frame on a Galaxy A73 against ONNX Runtime](docs/benchmark.png)
+
+14.8 minutes of read speech with known word timings, mixed with cafeteria, metro, traffic and kitchen noise at four levels, through this library, ONNX Runtime, WebRTC VAD and a volume threshold:
+
+- **Accuracy.** In noise, at the same share of missed speech (5.3%), WebRTC VAD takes 27.3% of the noise for speech and Silero 5.8%.
+- **Speed on a phone.** Pure Kotlin takes 0.57 ms per frame on a Galaxy A73, slower than ONNX Runtime (0.24–0.30 ms). With the optional 20 KB native library it takes 0.12 ms, faster than ONNX Runtime. A frame lasts 32 ms, so all of them are far inside real time.
+- **Loading.** About 29 ms against about 105 ms for ONNX Runtime on the same phone.
+
+The method, every number and the scripts to run it again are in [bench/](bench/README.md).
 
 **Fast on phones and desktops; use the optional JNI on Wear OS.** On a Galaxy A73 a 32 ms frame takes about 1.5 ms (~5% of one core, ~15% with power saving on). The STFT is done as an FFT (the model's STFT is exactly a Hann-windowed DFT), and nothing is allocated per frame.
 
